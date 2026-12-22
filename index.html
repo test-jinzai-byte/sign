@@ -28,34 +28,48 @@
   dialog { width: min(96vw, 900px); border: none; border-radius: 14px; padding: 16px; }
   dialog::backdrop { background: rgba(0,0,0,.5); }
   #pad { display: block; width: 100%; aspect-ratio: 3 / 1; border: 2px solid #9aa6b2; border-radius: 10px; touch-action: none; background: #fff; margin: 10px 0; }
-  .hidden { display: none; }
+  .hidden { display: none !important; }
+  #pages > section:not(.current) { display: none; }
+  .page { width: fit-content; margin: 0 auto 16px; }
+  .page > img { width: auto; max-width: 100%; max-height: calc(100vh - 210px); }
+  #nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; justify-content: center; align-items: center; gap: 16px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: #fff; border-top: 1px solid #d5dbe1; }
+  #nav button { min-width: 130px; min-height: 56px; }
+  main { padding-bottom: 100px; }
+  body.presenting #start, body.presenting #help, body.presenting .pagebar button { display: none; }
 </style>
 </head>
 <body>
 <header>
   <h1>同意書サイン</h1>
   <button id="reset">最初から</button>
-  <button id="sign" class="primary" disabled>サインする</button>
+  <button id="begin" class="primary" disabled>説明を始める</button>
   <button id="save" disabled>PDFで保存</button>
 </header>
 <main>
   <div id="start" class="card">
     <b>1. 書類を読み込む（職員の操作）</b><br>
-    ケアプランや重要事項説明書を、1ページずつ撮影するか、画像を選んでください。<br>
+    ケアプランや重要事項説明書のPDFか画像を選んでください。紙の場合は1ページずつ撮影します。<br>
     <div class="row" style="margin:10px 0">
       <label class="btn primary">撮影する<input id="camera" class="hidden" type="file" accept="image/*" capture="environment"></label>
-      <label class="btn">写真・画像から選ぶ<input id="files" class="hidden" type="file" accept="image/*" multiple></label>
+      <label class="btn">PDF・画像を選ぶ<input id="files" class="hidden" type="file" accept="application/pdf,image/*" multiple></label>
     </div>
     <div class="row">
       <label>利用者名 <input id="user" type="text" autocomplete="off"></label>
     </div>
   </div>
   <div id="help" class="card hidden">
-    <b>2. ご家族に内容を確認していただき、「サインする」を押してください。</b><br>
-    サインは青い点線の枠を指で動かして、署名欄に合わせます。最後に「PDFで保存」を押します。
+    <b>2. 読み込みが終わったら「説明を始める」を押してください。</b><br>
+    1ページずつ説明し、最後のページで署名します。
   </div>
   <div id="pages"></div>
 </main>
+
+<nav id="nav" class="hidden">
+  <button id="prev">◀ 前へ</button>
+  <span id="count"></span>
+  <button id="next" class="primary">次へ ▶</button>
+  <button id="sign" class="primary">署名する</button>
+</nav>
 
 <dialog id="dlg">
   <b>下の枠に、ご家族のお名前を書いてください</b>
@@ -82,33 +96,100 @@
 const $ = id => document.getElementById(id);
 const pages = [];   // { el, img, stamps: [{el, canvas, x, y, w}] }  x,y,w はページに対する割合
 let dirty = false;
+let cur = 0, presenting = false;   // 表示中のページ番号、説明中かどうか
 
 const two = n => String(n).padStart(2, "0");
 const stampTime = d => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${two(d.getHours())}:${two(d.getMinutes())}`;
 
 function refresh() {
   const has = pages.length > 0;
-  $("sign").disabled = !has;
+  if (!has) presenting = false;
+  cur = Math.min(cur, Math.max(pages.length - 1, 0));
+  const last = cur === pages.length - 1;
+  document.body.classList.toggle("presenting", presenting);
+  $("begin").disabled = !has;
+  $("begin").classList.toggle("hidden", presenting);
   $("save").disabled = !pages.some(p => p.stamps.length);
   $("help").classList.toggle("hidden", !has);
-  pages.forEach((p, i) => p.label.textContent = `${i + 1} / ${pages.length} ページ`);
+  $("nav").classList.toggle("hidden", !has);
+  $("prev").disabled = cur === 0;
+  $("next").classList.toggle("hidden", last);
+  $("sign").classList.toggle("hidden", !(presenting && last));
+  $("count").textContent = `${cur + 1} / ${pages.length}`;
+  pages.forEach((p, i) => {
+    p.el.parentElement.classList.toggle("current", i === cur);
+    p.label.textContent = `${i + 1} / ${pages.length} ページ`;
+  });
 }
+function show(i) { cur = i; refresh(); scrollTo(0, 0); }
+$("prev").onclick = () => show(cur - 1);
+$("next").onclick = () => show(cur + 1);
+$("begin").onclick = () => { presenting = true; show(0); };
 
 /* ---- 書類の読み込み ---- */
 function loadImage(src) {
   return new Promise((ok, ng) => { const im = new Image(); im.onload = () => ok(im); im.onerror = ng; im.src = src; });
 }
 
+// 長い辺を2200pxまでにして白地に描く
+function fitCanvas(w, h) {
+  const k = Math.min(1, 2200 / Math.max(w, h));
+  const c = document.createElement("canvas");
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  return c;
+}
+
 async function addPage(file) {
   const url = URL.createObjectURL(file);
   try {
     const src = await loadImage(url);
-    const k = Math.min(1, 2200 / Math.max(src.naturalWidth, src.naturalHeight));
-    const c = document.createElement("canvas");
-    c.width = Math.round(src.naturalWidth * k); c.height = Math.round(src.naturalHeight * k);
-    const g = c.getContext("2d");
-    g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
-    g.drawImage(src, 0, 0, c.width, c.height);
+    const c = fitCanvas(src.naturalWidth, src.naturalHeight);
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    await appendPage(c);
+  } catch (e) {
+    alert(`「${file.name}」は読み込めませんでした。画像かPDFを選んでください。`);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/* PDFは1ページずつ画像にして取り込む（pdf.js。端末内だけで処理する） */
+let pdfjs = null;
+async function addPdf(file) {
+  if (!location.protocol.startsWith("http")) {
+    alert("PDFの読み込みは、Web上に置いたアプリで使えます。このファイルを直接開いた場合は、画像を選んでください。");
+    return;
+  }
+  try {
+    if (!pdfjs) {
+      pdfjs = await import("./pdfjs/pdf.min.js");
+      pdfjs.GlobalWorkerOptions.workerSrc = "pdfjs/pdf.worker.min.js";
+    }
+    const task = pdfjs.getDocument({ data: await file.arrayBuffer(), cMapUrl: "pdfjs/cmaps/", cMapPacked: true, isEvalSupported: false });
+    const doc = await task.promise;
+    try {
+      for (let n = 1; n <= doc.numPages; n++) {
+        const page = await doc.getPage(n);
+        const one = page.getViewport({ scale: 1 });
+        const view = page.getViewport({ scale: 2200 / Math.max(one.width, one.height) });
+        const c = fitCanvas(view.width, view.height);
+        await page.render({ canvasContext: c.getContext("2d"), viewport: view }).promise;
+        await appendPage(c);
+      }
+    } finally {
+      await task.destroy();
+    }
+  } catch (e) {
+    console.error(e);
+    alert(e.name === "PasswordException"
+      ? `「${file.name}」はパスワード付きのため読み込めません。`
+      : `「${file.name}」は読み込めませんでした。`);
+  }
+}
+
+async function appendPage(c) {
     const img = await loadImage(c.toDataURL("image/jpeg", 0.85));
 
     const wrap = document.createElement("section");
@@ -127,16 +208,14 @@ async function addPage(file) {
     };
     dirty = true;
     refresh();
-  } catch (e) {
-    alert(`「${file.name}」は読み込めませんでした。画像ファイルを選んでください。`);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }
 
 for (const id of ["camera", "files"]) {
   $(id).onchange = async e => {
-    for (const f of [...e.target.files]) await addPage(f);
+    for (const f of [...e.target.files]) {
+      if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) await addPdf(f);
+      else await addPage(f);
+    }
     e.target.value = "";
   };
 }
@@ -171,13 +250,6 @@ $("clear").onclick = clearPad;
 $("cancel").onclick = () => $("dlg").close();
 $("sign").onclick = () => { clearPad(); $("rel").value = ""; $("agree").checked = false; checkOk(); $("dlg").showModal(); };
 
-/* 画面中央にいちばん近いページ */
-function currentPage() {
-  const mid = innerHeight / 2;
-  const dist = p => { const r = p.el.getBoundingClientRect(); return r.top > mid ? r.top - mid : r.bottom < mid ? mid - r.bottom : 0; };
-  return pages.reduce((a, b) => dist(b) < dist(a) ? b : a);
-}
-
 $("ok").onclick = () => {
   const c = document.createElement("canvas");
   c.width = pad.width; c.height = pad.height + 80;
@@ -186,7 +258,7 @@ $("ok").onclick = () => {
   g.fillStyle = "#111"; g.font = "46px sans-serif"; g.textBaseline = "middle";
   g.fillText(`続柄：${$("rel").value}　同意日時：${stampTime(new Date())}`, 20, pad.height + 40, c.width - 40);
   $("dlg").close();
-  addStamp(currentPage(), c);
+  addStamp(pages[cur], c);
 };
 
 /* ---- 貼り付けと移動 ---- */
@@ -196,10 +268,8 @@ function addStamp(page, canvas) {
   const x = document.createElement("button"); x.textContent = "×"; x.title = "このサインを消す";
   el.append(img, x);
 
-  // 画面に見えている範囲の中央に置く
-  const r = page.el.getBoundingClientRect();
-  const w = 0.4, h = w * r.width * canvas.height / canvas.width / r.height;
-  const s = { el, canvas, w, x: 0.3, y: Math.min(Math.max((innerHeight / 2 - r.top) / r.height - h / 2, 0), 1 - h) };
+  // ページの下のほうに置く（指で動かして署名欄に合わせる）
+  const s = { el, canvas, w: 0.4, x: 0.5, y: 0.75 };
   const place = () => { el.style.left = s.x * 100 + "%"; el.style.top = s.y * 100 + "%"; el.style.width = s.w * 100 + "%"; };
   place();
   page.el.append(el);
