@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="robots" content="noindex">
+<link rel="apple-touch-icon" href="icon.png">
+<title>同意書サイン</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif; background: #eef1f4; color: #1d252d; }
+  header { position: sticky; top: 0; z-index: 5; background: #fff; border-bottom: 1px solid #d5dbe1; padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  h1 { font-size: 18px; margin: 0 auto 0 0; }
+  button, .btn { font: inherit; font-size: 17px; min-height: 48px; padding: 10px 18px; border: 1px solid #9aa6b2; border-radius: 10px; background: #fff; color: inherit; cursor: pointer; }
+  button.primary, .btn.primary { background: #1565c0; border-color: #1565c0; color: #fff; }
+  button:disabled { opacity: .4; }
+  input[type=text], select { font: inherit; font-size: 18px; min-height: 48px; padding: 8px 10px; border: 1px solid #9aa6b2; border-radius: 10px; background: #fff; }
+  main { max-width: 900px; margin: 0 auto; padding: 14px; }
+  .card { background: #fff; border: 1px solid #d5dbe1; border-radius: 12px; padding: 16px; margin-bottom: 14px; line-height: 1.7; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .page { position: relative; margin-bottom: 16px; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.2); }
+  .page > img { display: block; width: 100%; }
+  .stamp { position: absolute; touch-action: none; cursor: move; border: 2px dashed #1565c0; }
+  .stamp img { display: block; width: 100%; pointer-events: none; }
+  .stamp button { position: absolute; top: -22px; right: -22px; width: 44px; min-height: 44px; padding: 0; border-radius: 50%; }
+  .pagebar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+  dialog { width: min(96vw, 900px); border: none; border-radius: 14px; padding: 16px; }
+  dialog::backdrop { background: rgba(0,0,0,.5); }
+  #pad { display: block; width: 100%; aspect-ratio: 3 / 1; border: 2px solid #9aa6b2; border-radius: 10px; touch-action: none; background: #fff; margin: 10px 0; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>同意書サイン</h1>
+  <button id="reset">最初から</button>
+  <button id="sign" class="primary" disabled>サインする</button>
+  <button id="save" disabled>PDFで保存</button>
+</header>
+<main>
+  <div id="start" class="card">
+    <b>1. 書類を読み込む（職員の操作）</b><br>
+    ケアプランや重要事項説明書を、1ページずつ撮影するか、画像を選んでください。<br>
+    <div class="row" style="margin:10px 0">
+      <label class="btn primary">撮影する<input id="camera" class="hidden" type="file" accept="image/*" capture="environment"></label>
+      <label class="btn">写真・画像から選ぶ<input id="files" class="hidden" type="file" accept="image/*" multiple></label>
+    </div>
+    <div class="row">
+      <label>利用者名 <input id="user" type="text" autocomplete="off"></label>
+    </div>
+  </div>
+  <div id="help" class="card hidden">
+    <b>2. ご家族に内容を確認していただき、「サインする」を押してください。</b><br>
+    サインは青い点線の枠を指で動かして、署名欄に合わせます。最後に「PDFで保存」を押します。
+  </div>
+  <div id="pages"></div>
+</main>
+
+<dialog id="dlg">
+  <b>下の枠に、ご家族のお名前を書いてください</b>
+  <canvas id="pad" width="1500" height="500"></canvas>
+  <div class="row">
+    <label>続柄
+      <select id="rel">
+        <option value="">選んでください</option>
+        <option>配偶者</option><option>長男</option><option>長女</option><option>次男</option><option>次女</option>
+        <option>子</option><option>兄弟姉妹</option><option>孫</option><option>成年後見人</option><option>その他の親族</option>
+      </select>
+    </label>
+    <label class="row"><input id="agree" type="checkbox" style="width:28px;height:28px">内容の説明を受け、同意します</label>
+  </div>
+  <div class="row" style="margin-top:12px; justify-content:flex-end">
+    <button id="clear">書き直す</button>
+    <button id="cancel">やめる</button>
+    <button id="ok" class="primary" disabled>書類に貼る</button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const pages = [];   // { el, img, stamps: [{el, canvas, x, y, w}] }  x,y,w はページに対する割合
+let dirty = false;
+
+const two = n => String(n).padStart(2, "0");
+const stampTime = d => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${two(d.getHours())}:${two(d.getMinutes())}`;
+
+function refresh() {
+  const has = pages.length > 0;
+  $("sign").disabled = !has;
+  $("save").disabled = !pages.some(p => p.stamps.length);
+  $("help").classList.toggle("hidden", !has);
+  pages.forEach((p, i) => p.label.textContent = `${i + 1} / ${pages.length} ページ`);
+}
+
+/* ---- 書類の読み込み ---- */
+function loadImage(src) {
+  return new Promise((ok, ng) => { const im = new Image(); im.onload = () => ok(im); im.onerror = ng; im.src = src; });
+}
+
+async function addPage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const src = await loadImage(url);
+    const k = Math.min(1, 2200 / Math.max(src.naturalWidth, src.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.round(src.naturalWidth * k); c.height = Math.round(src.naturalHeight * k);
+    const g = c.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(src, 0, 0, c.width, c.height);
+    const img = await loadImage(c.toDataURL("image/jpeg", 0.85));
+
+    const wrap = document.createElement("section");
+    const bar = document.createElement("div"); bar.className = "pagebar";
+    const label = document.createElement("span");
+    const del = document.createElement("button"); del.textContent = "このページを外す";
+    bar.append(label, del);
+    const el = document.createElement("div"); el.className = "page"; el.append(img);
+    wrap.append(bar, el);
+    $("pages").append(wrap);
+    const page = { el, img, label, stamps: [] };
+    pages.push(page);
+    del.onclick = () => {
+      if (!confirm("このページを外しますか？")) return;
+      pages.splice(pages.indexOf(page), 1); wrap.remove(); refresh();
+    };
+    dirty = true;
+    refresh();
+  } catch (e) {
+    alert(`「${file.name}」は読み込めませんでした。画像ファイルを選んでください。`);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+for (const id of ["camera", "files"]) {
+  $(id).onchange = async e => {
+    for (const f of [...e.target.files]) await addPage(f);
+    e.target.value = "";
+  };
+}
+
+/* ---- サイン入力 ---- */
+const pad = $("pad"), pg = pad.getContext("2d");
+let drawing = null, inkLength = 0;
+
+function clearPad() { pg.clearRect(0, 0, pad.width, pad.height); inkLength = 0; checkOk(); }
+function checkOk() { $("ok").disabled = !(inkLength > 150 && $("rel").value && $("agree").checked); }
+function padPoint(e) {
+  const r = pad.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * pad.width / r.width, y: (e.clientY - r.top) * pad.height / r.height };
+}
+pad.onpointerdown = e => {
+  if (drawing) return;   // 手のひらが触れても1本の線だけ追う
+  e.preventDefault(); pad.setPointerCapture(e.pointerId);
+  drawing = { id: e.pointerId, ...padPoint(e) };
+};
+pad.onpointermove = e => {
+  if (!drawing || e.pointerId !== drawing.id) return;
+  const p = padPoint(e);
+  pg.lineWidth = 9; pg.lineCap = "round"; pg.lineJoin = "round"; pg.strokeStyle = "#111";
+  pg.beginPath(); pg.moveTo(drawing.x, drawing.y); pg.lineTo(p.x, p.y); pg.stroke();
+  inkLength += Math.hypot(p.x - drawing.x, p.y - drawing.y);
+  Object.assign(drawing, p);
+  checkOk();
+};
+pad.onpointerup = pad.onpointercancel = e => { if (drawing && e.pointerId === drawing.id) drawing = null; };
+$("rel").onchange = $("agree").onchange = checkOk;
+$("clear").onclick = clearPad;
+$("cancel").onclick = () => $("dlg").close();
+$("sign").onclick = () => { clearPad(); $("rel").value = ""; $("agree").checked = false; checkOk(); $("dlg").showModal(); };
+
+/* 画面中央にいちばん近いページ */
+function currentPage() {
+  const mid = innerHeight / 2;
+  const dist = p => { const r = p.el.getBoundingClientRect(); return r.top > mid ? r.top - mid : r.bottom < mid ? mid - r.bottom : 0; };
+  return pages.reduce((a, b) => dist(b) < dist(a) ? b : a);
+}
+
+$("ok").onclick = () => {
+  const c = document.createElement("canvas");
+  c.width = pad.width; c.height = pad.height + 80;
+  const g = c.getContext("2d");
+  g.drawImage(pad, 0, 0);
+  g.fillStyle = "#111"; g.font = "46px sans-serif"; g.textBaseline = "middle";
+  g.fillText(`続柄：${$("rel").value}　同意日時：${stampTime(new Date())}`, 20, pad.height + 40, c.width - 40);
+  $("dlg").close();
+  addStamp(currentPage(), c);
+};
+
+/* ---- 貼り付けと移動 ---- */
+function addStamp(page, canvas) {
+  const el = document.createElement("div"); el.className = "stamp";
+  const img = document.createElement("img"); img.src = canvas.toDataURL("image/png");
+  const x = document.createElement("button"); x.textContent = "×"; x.title = "このサインを消す";
+  el.append(img, x);
+
+  // 画面に見えている範囲の中央に置く
+  const r = page.el.getBoundingClientRect();
+  const w = 0.4, h = w * r.width * canvas.height / canvas.width / r.height;
+  const s = { el, canvas, w, x: 0.3, y: Math.min(Math.max((innerHeight / 2 - r.top) / r.height - h / 2, 0), 1 - h) };
+  const place = () => { el.style.left = s.x * 100 + "%"; el.style.top = s.y * 100 + "%"; el.style.width = s.w * 100 + "%"; };
+  place();
+  page.el.append(el);
+  page.stamps.push(s);
+
+  let drag = null;
+  el.onpointerdown = e => {
+    if (e.target === x) return;
+    el.setPointerCapture(e.pointerId);
+    drag = { px: e.clientX, py: e.clientY, x: s.x, y: s.y };
+  };
+  el.onpointermove = e => {
+    if (!drag) return;
+    const b = page.el.getBoundingClientRect();
+    s.x = Math.min(Math.max(drag.x + (e.clientX - drag.px) / b.width, 0), 1 - s.w);
+    s.y = Math.min(Math.max(drag.y + (e.clientY - drag.py) / b.height, 0), 1 - el.offsetHeight / b.height);
+    place(); dirty = true;
+  };
+  el.onpointerup = el.onpointercancel = () => drag = null;
+  x.onclick = () => { page.stamps.splice(page.stamps.indexOf(s), 1); el.remove(); refresh(); };
+  dirty = true;
+  refresh();
+}
+
+/* ---- PDF作成（外部ライブラリなし。1ページ=1枚のJPEG） ---- */
+function renderPage(p) {
+  const c = document.createElement("canvas");
+  c.width = p.img.naturalWidth; c.height = p.img.naturalHeight;
+  const g = c.getContext("2d");
+  g.drawImage(p.img, 0, 0);
+  for (const s of p.stamps) {
+    const w = s.w * c.width;
+    g.drawImage(s.canvas, s.x * c.width, s.y * c.height, w, w * s.canvas.height / s.canvas.width);
+  }
+  const bin = atob(c.toDataURL("image/jpeg", 0.88).split(",")[1]);
+  return { w: c.width, h: c.height, jpg: Uint8Array.from(bin, ch => ch.charCodeAt(0)) };
+}
+
+function buildPdf(images) {
+  const enc = new TextEncoder(), parts = [], offsets = [];
+  let size = 0;
+  const push = d => { const b = typeof d === "string" ? enc.encode(d) : d; parts.push(b); size += b.length; };
+  const obj = (n, body, stream) => {
+    offsets[n] = size;
+    push(`${n} 0 obj\n${body}\n`);
+    if (stream) { push("stream\n"); push(stream); push("\nendstream\n"); }
+    push("endobj\n");
+  };
+  push("%PDF-1.4\n");
+  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2, `<< /Type /Pages /Count ${images.length} /Kids [${images.map((_, i) => `${3 + i * 3} 0 R`).join(" ")}] >>`);
+  images.forEach((im, i) => {
+    const n = 3 + i * 3;
+    const W = im.w > im.h ? 842 : 595, H = +(W * im.h / im.w).toFixed(2);
+    const content = `q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`;
+    obj(n, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${n + 2} 0 R >> >> /Contents ${n + 1} 0 R >>`);
+    obj(n + 1, `<< /Length ${content.length} >>`, content);
+    obj(n + 2, `<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.jpg.length} >>`, im.jpg);
+  });
+  const xref = size, count = 3 + images.length * 3;
+  push(`xref\n0 ${count}\n0000000000 65535 f \n`);
+  for (let n = 1; n < count; n++) push(`${String(offsets[n]).padStart(10, "0")} 00000 n \n`);
+  push(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: "application/pdf" });
+}
+
+$("save").onclick = async () => {
+  const d = new Date();
+  const who = $("user").value.trim().replace(/[\\/:*?"<>|]/g, "");
+  const name = `同意書_${who ? who + "_" : ""}${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}.pdf`;
+  const file = new File([buildPdf(pages.map(renderPage))], name, { type: "application/pdf" });
+  // 共有画面を使うのは指で操作する端末（iPad）だけ。パソコンはそのままダウンロードする
+  if (navigator.maxTouchPoints > 1 && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); dirty = false; }
+    catch (e) { if (e.name !== "AbortError") alert("保存できませんでした。もう一度お試しください。"); }
+  } else {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(file); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    dirty = false;
+  }
+};
+
+$("reset").onclick = () => {
+  if (dirty && !confirm("保存していない内容は消えます。最初に戻りますか？")) return;
+  dirty = false;
+  location.reload();
+};
+addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); });
+refresh();
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>
