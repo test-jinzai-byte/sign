@@ -24,6 +24,8 @@
   .stamp { position: absolute; touch-action: none; cursor: move; border: 2px dashed #1565c0; }
   .stamp img { display: block; width: 100%; pointer-events: none; }
   .stamp button { position: absolute; top: -22px; right: -22px; width: 44px; min-height: 44px; padding: 0; border-radius: 50%; }
+  .stamp .size { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); margin-top: 6px; display: flex; gap: 10px; }
+  .stamp .size button { position: static; width: auto; white-space: nowrap; padding: 0 14px; border-radius: 22px; }
   .pagebar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
   dialog { width: min(96vw, 900px); border: none; border-radius: 14px; padding: 16px; }
   dialog::backdrop { background: rgba(0,0,0,.5); }
@@ -266,7 +268,11 @@ function addStamp(page, canvas) {
   const el = document.createElement("div"); el.className = "stamp";
   const img = document.createElement("img"); img.src = canvas.toDataURL("image/png");
   const x = document.createElement("button"); x.textContent = "×"; x.title = "このサインを消す";
-  el.append(img, x);
+  const sizes = document.createElement("div"); sizes.className = "size";
+  const smaller = document.createElement("button"); smaller.textContent = "− 小さく";
+  const bigger = document.createElement("button"); bigger.textContent = "＋ 大きく";
+  sizes.append(smaller, bigger);
+  el.append(img, x, sizes);
 
   // ページの下のほうに置く（指で動かして署名欄に合わせる）
   const s = { el, canvas, w: 0.4, x: 0.5, y: 0.75 };
@@ -277,7 +283,7 @@ function addStamp(page, canvas) {
 
   let drag = null;
   el.onpointerdown = e => {
-    if (e.target === x) return;
+    if (e.target.closest("button")) return;
     el.setPointerCapture(e.pointerId);
     drag = { px: e.clientX, py: e.clientY, x: s.x, y: s.y };
   };
@@ -289,6 +295,18 @@ function addStamp(page, canvas) {
     place(); dirty = true;
   };
   el.onpointerup = el.onpointercancel = () => drag = null;
+  // 中心の位置を保ったまま大きさを変え、ページからはみ出さないようにする
+  const resize = rate => {
+    const b = page.el.getBoundingClientRect();
+    const ratio = canvas.height / canvas.width * b.width / b.height;   // 幅の割合 → 高さの割合
+    const w = Math.min(Math.max(s.w * rate, 0.15), Math.min(1, 1 / ratio));
+    s.x = Math.min(Math.max(s.x - (w - s.w) / 2, 0), 1 - w);
+    s.y = Math.min(Math.max(s.y - (w - s.w) * ratio / 2, 0), 1 - w * ratio);
+    s.w = w;
+    place(); dirty = true;
+  };
+  smaller.onclick = () => resize(1 / 1.15);
+  bigger.onclick = () => resize(1.15);
   x.onclick = () => { page.stamps.splice(page.stamps.indexOf(s), 1); el.remove(); refresh(); };
   dirty = true;
   refresh();
